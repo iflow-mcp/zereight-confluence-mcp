@@ -1,5 +1,5 @@
 {
-  "name": "@zereight/mcp-confluence",
+  "name": "@iflow-mcp/zereight-mcp-confluence",
   "version": "1.0.8",
   "description": "MCP server for using the Confluence API",
   "license": "MIT",
@@ -7,7 +7,7 @@
   "type": "module",
   "private": false,
   "bin": {
-    "mcp-confluence": "build/index.js"
+    "iflow-mcp_zereight-mcp-confluence": "build/index.js"
   },
   "files": [
     "build"

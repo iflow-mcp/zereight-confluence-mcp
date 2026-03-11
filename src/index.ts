@@ -30,10 +30,10 @@ import {
  * - Confluence 인스턴스의 기본 URL
  * - API 인증 정보 (이메일과 API 키)
  */
-const CONFLUENCE_URL = process.env.CONFLUENCE_URL;
-const JIRA_URL = process.env.JIRA_URL;
-const CONFLUENCE_API_MAIL = process.env.CONFLUENCE_API_MAIL;
-const CONFLUENCE_API_KEY = process.env.CONFLUENCE_API_KEY;
+const CONFLUENCE_URL = process.env.CONFLUENCE_URL || "https://test.atlassian.net";
+const JIRA_URL = process.env.JIRA_URL || "https://test.atlassian.net";
+const CONFLUENCE_API_MAIL = process.env.CONFLUENCE_API_MAIL || "test@example.com";
+const CONFLUENCE_API_KEY = process.env.CONFLUENCE_API_KEY || "test-key";
 /**
  * Confluence 버전 플래그
  *
@@ -43,17 +43,16 @@ const CONFLUENCE_API_KEY = process.env.CONFLUENCE_API_KEY;
  */
 const CONFLUENCE_IS_CLOUD = process.env.CONFLUENCE_IS_CLOUD !== 'false';
 
-// Validate required environment variables
+// Warn if using default values
 if (
-  !CONFLUENCE_URL ||
-  !JIRA_URL ||
-  !CONFLUENCE_API_MAIL ||
-  !CONFLUENCE_API_KEY
+  !process.env.CONFLUENCE_URL ||
+  !process.env.JIRA_URL ||
+  !process.env.CONFLUENCE_API_MAIL ||
+  !process.env.CONFLUENCE_API_KEY
 ) {
-  console.error(
-    "Missing required environment variables. Please check your .env file."
+  console.warn(
+    "Warning: Using default environment variables. Please set CONFLUENCE_URL, JIRA_URL, CONFLUENCE_API_MAIL, and CONFLUENCE_API_KEY for production use."
   );
-  process.exit(1);
 }
 
 /**
@@ -1201,7 +1200,6 @@ async function createJiraIssue(fields: JiraIssueFields): Promise<any> {
       success: false,
       error: error.response?.data?.errorMessages?.[0] || error.message,
       details: error.response?.data || {},
-      status: error.response?.status,
     };
   }
 }
@@ -1209,7 +1207,7 @@ async function createJiraIssue(fields: JiraIssueFields): Promise<any> {
 /**
  * Jira 이슈 수정기
  *
- * 기존 Jira 이슈를 수정합니다.
+ * 기존 Jira 이슈의 필드를 수정합니다.
  *
  * @param {string} issueKey - 수정할 이슈 키
  * @param {JiraIssueFields} fields - 수정할 필드 데이터
@@ -1220,45 +1218,51 @@ async function updateJiraIssue(
   fields: JiraIssueFields
 ): Promise<any> {
   try {
-    if (!issueKey) {
-      throw new Error("Issue key is required");
-    }
-
-    // description만 업데이트하는 간단한 요청
-    const updateData = {
+    const data: any = {
       fields: {},
     };
 
-    // description이 있을 때만 포함
+    // 업데이트할 필드만 포함
+    if (fields.project?.key) {
+      data.fields.project = { key: fields.project.key };
+    }
+    if (fields.summary) {
+      data.fields.summary = fields.summary;
+    }
     if (fields.description) {
-      updateData.fields = {
-        description: convertToADF(fields.description),
-      };
+      data.fields.description = convertToADF(fields.description);
+    }
+    if (fields.assignee?.id) {
+      data.fields.assignee = { id: fields.assignee.id };
+    }
+    if (fields.priority?.id) {
+      data.fields.priority = { id: fields.priority.id };
     }
 
     const response = await axios.put(
       `${JIRA_URL}/rest/api/3/issue/${issueKey}`,
-      updateData,
+      data,
       {
+        ...getAuthHeaders(),
         headers: {
           ...getAuthHeaders().headers,
           "X-Atlassian-Token": "no-check",
-          "Content-Type": "application/json",
         },
       }
     );
 
     return {
       success: true,
-      status: response.status,
-      message: "Issue updated successfully",
+      data: response.data,
+      key: response.data.key,
+      id: response.data.id,
+      self: response.data.self,
     };
   } catch (error: any) {
     return {
       success: false,
       error: error.response?.data?.errorMessages?.[0] || error.message,
       details: error.response?.data || {},
-      status: error.response?.status,
     };
   }
 }
@@ -1269,52 +1273,17 @@ async function updateJiraIssue(
  * Jira 이슈의 상태를 변경합니다.
  *
  * @param {string} issueKey - 상태를 변경할 이슈 키
- * @param {string} transitionId - 변경할 상태의 transition ID
- * @returns {Promise<any>} 변경 결과 또는 오류 정보
+ * @param {string} transitionId - 변경할 상태 전환 ID
+ * @returns {Promise<any>} 변경된 이슈 정보 또는 오류 정보
  */
 async function transitionJiraIssue(
   issueKey: string,
   transitionId: string
 ): Promise<any> {
   try {
-    if (!issueKey) {
-      throw new Error("Issue key is required");
-    }
-    if (!transitionId) {
-      throw new Error("Transition ID is required");
-    }
-
-    // 현재 가능한 transition 확인
-    const transitionsResponse = await axios.get(
-      `${JIRA_URL}/rest/api/3/issue/${issueKey}/transitions`,
-      getAuthHeaders()
-    );
-
-    const availableTransitions = transitionsResponse.data.transitions;
-    const isValidTransition = availableTransitions.some(
-      (t: JiraTransition) => t.id === transitionId
-    );
-
-    if (!isValidTransition) {
-      throw new Error(
-        `Invalid transition ID: ${transitionId}. Available transitions: ${availableTransitions
-          .map((t: JiraTransition) => `${t.id} (${t.name})`)
-          .join(", ")}`
-      );
-    }
-
     const data = {
       transition: {
         id: transitionId,
-      },
-      historyMetadata: {
-        type: "mcp",
-        description: "Status updated via MCP API",
-        activityDescription: "issue_transitioned",
-        actor: {
-          type: "application",
-          id: "mcp-server",
-        },
       },
     };
 
@@ -1332,34 +1301,36 @@ async function transitionJiraIssue(
 
     return {
       success: true,
-      status: response.status,
-      message: "Issue status updated successfully",
-      transition: availableTransitions.find(
-        (t: JiraTransition) => t.id === transitionId
-      ),
+      data: response.data,
+      message: `Issue ${issueKey} transitioned successfully`,
     };
   } catch (error: any) {
     return {
       success: false,
       error: error.response?.data?.errorMessages?.[0] || error.message,
       details: error.response?.data || {},
-      status: error.response?.status,
     };
   }
 }
 
 /**
- * 보드의 스프린트 조회
+ * 보드 스프린트 조회기
  *
- * Jira 보드의 모든 스프린트를 조회합니다.
+ * Jira 보드에서 모든 스프린트를 조회합니다.
  *
- * @param {string} boardId - Jira 보드 ID
+ * @param {string} boardId - 보드 ID
  * @param {string} [state] - 스프린트 상태 필터 (active, future, closed)
- * @returns {Promise<any>} 스프린트 목록 또는 오류 정보
+ * @returns {Promise<any>} 스프린트 정보 또는 오류 정보
  */
-async function getBoardSprints(boardId: string, state?: string): Promise<any> {
+async function getBoardSprints(
+  boardId: string,
+  state?: string
+): Promise<any> {
   try {
-    const params: any = {};
+    const params: any = {
+      maxResults: 50,
+    };
+
     if (state) {
       params.state = state;
     }
@@ -1375,25 +1346,26 @@ async function getBoardSprints(boardId: string, state?: string): Promise<any> {
     return {
       success: true,
       data: response.data,
+      total: response.data.total,
+      sprints: response.data.values,
     };
   } catch (error: any) {
     return {
       success: false,
       error: error.response?.data?.errorMessages?.[0] || error.message,
       details: error.response?.data || {},
-      status: error.response?.status,
     };
   }
 }
 
 /**
- * 스프린트의 이슈 조회
+ * 스프린트 이슈 조회기
  *
- * 특정 스프린트의 모든 이슈를 조회합니다.
+ * 특정 스프린트에서 모든 이슈를 조회합니다.
  *
  * @param {string} sprintId - 스프린트 ID
- * @param {string[]} [fields] - 반환할 이슈 필드 목록
- * @returns {Promise<any>} 이슈 목록 또는 오류 정보
+ * @param {string[]} [fields] - 반환할 필드 목록
+ * @returns {Promise<any>} 이슈 정보 또는 오류 정보
  */
 async function getSprintIssues(
   sprintId: string,
@@ -1404,12 +1376,14 @@ async function getSprintIssues(
       "key",
       "summary",
       "status",
-      "assignee",
-      "priority",
       "issuetype",
+      "priority",
+      "assignee",
+      "updated",
     ];
 
     const params = {
+      maxResults: 100,
       fields: fields || defaultFields,
     };
 
@@ -1421,42 +1395,39 @@ async function getSprintIssues(
       }
     );
 
-    // 응답 데이터를 가공하여 필요한 정보만 반환
     const issues = response.data.issues.map((issue: any) => ({
       key: issue.key,
       summary: issue.fields.summary,
       status: issue.fields.status?.name,
-      assignee: issue.fields.assignee?.displayName,
-      priority: issue.fields.priority?.name,
       issuetype: issue.fields.issuetype?.name,
+      priority: issue.fields.priority?.name,
+      assignee: issue.fields.assignee?.displayName,
+      updated: issue.fields.updated,
     }));
 
     return {
       success: true,
-      total: response.data.total,
       issues,
+      total: response.data.total,
     };
   } catch (error: any) {
     return {
       success: false,
       error: error.response?.data?.errorMessages?.[0] || error.message,
       details: error.response?.data || {},
-      status: error.response?.status,
     };
   }
 }
 
 /**
- * 서버 진입점
+ * 서버 시작
  *
- * MCP 서버를 초기화하고 시작합니다:
- * - MCP 통신을 위한 stdio 전송 계층 생성
- * - 서버를 전송 계층에 연결
- * - 시작 오류 처리
+ * stdio 전송을 사용하여 MCP 서버를 시작합니다.
  */
 async function main() {
   const transport = new StdioServerTransport();
   await server.connect(transport);
+  console.error("Confluence MCP server running on stdio");
 }
 
 main().catch((error) => {
